@@ -1,6 +1,6 @@
 # GetIGFeed — Complete Workspace & Architecture Context
 
-> Living reference for the entire GetIGFeed repository. Last updated on 2026-11-16.
+> Living reference for the entire GetIGFeed repository. Last updated on 2026-11-29.
 > Companion docs: [Master.md](file:///c:/CoreProjects/GetIGFeed/Master.md) (API Reference), [API.md](file:///c:/CoreProjects/GetIGFeed/API.md) (Detailed API Specification), [Run.md](file:///c:/CoreProjects/GetIGFeed/Run.md) (Operational Guide), [DEPLOY.md](file:///c:/CoreProjects/GetIGFeed/DEPLOY.md) (Render Deployment), [DEPLOY_VPS.md](file:///c:/CoreProjects/GetIGFeed/DEPLOY_VPS.md) (VPS & Docker Deployment), [PROJECT_CONTEXT.md](file:///c:/CoreProjects/GetIGFeed/PROJECT_CONTEXT.md) (Project Context).
 
 ---
@@ -9,14 +9,14 @@
 
 **GetIGFeed** is a high-performance, resilient Node.js / Express API microservice and multi-tiered scraping engine designed to fetch Instagram user feeds, stories, highlights, posts, reels, and media assets. It acts as an intelligent orchestration layer across:
 
-1. **FeedPilot Android Device Bridge**: Direct physical Android device execution for anti-bot bypass with `IG_PROFILE_MISMATCH` account validation.
-2. **Instagram Private Mobile API**: Direct `/api/v1/` mobile endpoint fetching with session cookie jars and rotating proxies.
+1. **FeedPilot Android Device Bridge**: Direct physical Android device execution for anti-bot bypass with `IG_PROFILE_MISMATCH` account validation and strict handle sanitization (`sanitizeBridgeUsername`).
+2. **Instagram Private Mobile API**: Direct `/api/v1/feed/user/<numericPk>/` mobile endpoint fetching with session cookie jars, official iOS user-agent headers, and mandatory numeric PK resolution (`resolveUsernamePk` / `fbsearch`).
 3. **Polaris GraphQL Hover Card Enrichment**: Resolves complete profile counts (followers/following) while preserving the requested user handle against collaborator post overrides.
-4. **5-Strategy Numeric User ID Resolver**: Resolves handles to numeric IDs via native HTTPS `web_profile_info`, AnonyIG `getUser`, pool client web queries, sessionless story viewers (`storynavigation`/`theasmn`), and FastDL `userInfo`, alongside a fast-path `numericUserId` bypass.
+4. **GraphQL Engine with 3-Tier Waterfall**: Direct timeline queries using doc_id `7950326061742207`, 5-strategy numeric ID resolution, fast-path `numericUserId`, and automatic internal fallback (web GraphQL $\rightarrow$ pool private API $\rightarrow$ FeedPilot Android Bridge).
 5. **Automated Session & Proxy Pool**: Round-robin rotation, proxy validation, automated failover, and dual persistence backends (local filesystem or Backblaze B2). Supports Chrome cookie export JSON arrays.
 6. **Multi-Tier Public Fallback Engine**: Automatic failover to public providers (`graphql`, `igram`, `anonyig`, `fastdl`, `bridge`) with loop exclusion (`excludeProviders`) and comprehensive error aggregation (`failures` array in 502 responses).
 7. **Third-Party Story Platforms & Signed HTTP/2 Worker Hubs**: IGram, AnonyIG, and FastDL signed worker hub clients with per-request proxy routing.
-8. **Telegram Telemetry & Audit**: Real-time request, response, and feed resolution logging to Telegram with sensitive credential masking.
+8. **Admin Dashboard & Telemetry**: Encrypted credential administration with SVG favicon (`/favicon.svg`), direct viewer shortcut (`/instagram-view.html`), timing-safe auth, and real-time Telegram audit logging.
 
 ---
 
@@ -161,18 +161,23 @@ GetIGFeed/
 * **Encryption**: AES-256-GCM encryption with `ENCRYPTION_KEY`.
 
 ### 3.3 Private Mobile API & Polaris Hover Card Enrichment (`src/services/instagram.service.js`)
-* Uses Instagram's internal Android/iOS mobile endpoints (`/api/v1/feed/user/:userId/`).
+* Uses Instagram's internal iOS mobile endpoints (`/api/v1/feed/user/:numericPk/`) with official Instagram iOS user-agent headers (`Instagram 275.0.0.27.98 ...`).
+* **Strict Numeric PK Enforcement**: Mandatory pre-resolution of username handles into numeric PKs via `resolveUsernamePk` and blended search (`/api/v1/fbsearch/topsearch_flat/?query=...&context=blended`) before dispatching private feed requests, preventing failures on deprecated `/username` routes.
 * Ensures complete profile data via Polaris hover card GraphQL queries (`PolarisUserHoverCardContentV2Query`).
 * Guarantees profile attribution by prioritizing the requested username over collaborator tags.
 
-### 3.4 5-Strategy Numeric User ID Resolution (`src/graphql/service.js`)
-* Resolves handles to numeric IDs via up to 5 progressive strategies:
+### 3.4 GraphQL Engine & 3-Tier Internal Waterfall (`src/graphql/service.js`)
+* **5-Strategy Numeric User ID Resolution**:
   1. Public `web_profile_info` native HTTPS fetch.
   2. AnonyIG `getUser` client lookup.
   3. Pool client authenticated `web_profile_info` query.
   4. Sessionless story viewer profile lookup (`fetchMedia` in `instagramStory.service.js`) via storynavigation / theasmn.
   5. FastDL `userInfo` client query.
-* Fast-path bypass: Accepts `numericUserId` or `userIdNumeric` in query/body to eliminate network resolution calls immediately.
+* **Fast-Path Bypass**: Accepts `numericUserId` or `userIdNumeric` in query/body to eliminate network resolution calls immediately.
+* **Internal 3-Tier Execution Waterfall (`fetchFromGraphQL`)**:
+  1. *Tier 1*: Web GraphQL doc_id `7950326061742207` (5s timeout).
+  2. *Tier 2*: Pool Private Mobile API (`getUserFeed`) if web GraphQL returns non-JSON/HTML/0 edges (`source: 'pool'`).
+  3. *Tier 3*: FeedPilot Android Bridge (`fetchViaFeedPilotBridge`) if pool returns 0 edges (`source: 'bridge'`).
 
 ### 3.5 Multi-Tier Fallback Engine (`src/services/feedFallback.service.js`)
 * Automatically activates when private sessions return 401, challenges, spam blocks, or when pool sessions are empty.
@@ -197,12 +202,14 @@ GetIGFeed/
 | Route | Method | Access Level | Description |
 | :--- | :--- | :--- | :--- |
 | `/health` | GET | Public | Service liveness check |
-| `/admin` | GET | Public | Admin dashboard UI |
+| `/favicon.svg` / `/favicon.ico` | GET | Public | Dynamic Instagram-gradient SVG camera favicon |
+| `/admin` | GET | Public | Admin dashboard UI (with shortcut to Instagram Viewer) |
 | `/admin/status` | GET | Public | Pool status & active metrics |
-| `/admin/login` | POST | Public | Passcode auth; returns session token |
+| `/admin/login` | POST | Public | Passcode auth; returns session token (timing-safe) |
 | `/admin/sessions` | GET / POST / DELETE | Admin Token | Manage session pool |
 | `/admin/proxies` | GET / POST / DELETE | Admin Token | Manage proxy pool |
 | `/admin/proxies/:id/check` | POST | Admin Token | Tests proxy latency and exit IP |
+| `/instagram-view.html` | GET | Public | Standalone Instagram feed & story viewer |
 | `/api/user-feed[/:userId]` | GET / POST | Public / Pool | Fetches feed timeline, stories & highlights (accepts `numericUserId`, `proxy`, `providers`) |
 | `/api/exception-users` | GET | Public | Lists exception users (supports `search`, `page`, `pageSize`) or registers if `?username=` supplied |
 | `/api/exception-users` | POST | Public | Registers a username in the persistent ExceptionUser list |

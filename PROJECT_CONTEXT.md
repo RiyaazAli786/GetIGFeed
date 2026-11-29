@@ -1,6 +1,6 @@
 # GetIGFeed Project Context
 
-Last built: 2026-11-16
+Last built: 2026-11-29
 
 ## What This Repo Is
 
@@ -14,7 +14,8 @@ Last built: 2026-11-16
    - Strict username sanitization (`sanitizeBridgeUsername`): Strips leading `@`, resolves profile URLs to clean handles, rejects post URLs (`/p/...`), reel URLs (`/reel/...`, `/reels/...`), TV URLs (`/tv/...`), story media links, reserved routes, and strings with internal `@` to prevent sending invalid targets to Android automation devices.
 
 2. **Authenticated Instagram Mobile / Private API (`src/services/instagram.service.js`)**:
-   - Accesses `/api/v1/feed/user/<userId>` and `/api/v1/feed/user/<username>/username` via captured session cookies and proxies.
+   - Accesses `/api/v1/feed/user/<numericPk>/` using official Instagram iOS mobile headers (`Instagram 275.0.0.27.98 ...`).
+   - Strict numeric PK enforcement: Resolves handles to numeric PKs via `resolveUsernamePk` and blended search (`fbsearch/topsearch_flat`) before querying user feed endpoints (preventing errors from deprecated `/username` paths).
    - Profile resolution engine: Uses TopFollow-style web queries, Polaris hover card GraphQL queries (`PolarisUserHoverCardContentV2Query`), and user info endpoints to guarantee non-zero follower/following/media counts while prioritizing the requested handle over collab posters.
    - Automatic proxy failure detection and rotation (`nextValidPoolProxy`) when session requests hit 401, challenges, or spam blocks.
 
@@ -30,7 +31,7 @@ Last built: 2026-11-16
    - Provides resilient sessionless numeric user ID resolution for GraphQL queries even when Instagram blocks datacenter web profile queries.
 
 5. **Direct Signed Worker Hubs & GraphQL Modules**:
-   - **GraphQL (`src/graphql/service.js`)**: Direct timeline media queries using doc_id `7950326061742207` and pool sessions, powered by a 5-strategy user ID resolution pipeline and numeric ID fast-path (`numericUserId`).
+   - **GraphQL (`src/graphql/service.js`)**: Direct timeline media queries using doc_id `7950326061742207` and pool sessions, powered by a 5-strategy user ID resolution pipeline and numeric ID fast-path (`numericUserId`). Features an internal 3-tier waterfall fallback (web GraphQL $\rightarrow$ pool private API $\rightarrow$ FeedPilot Android Bridge) with dynamic `source` annotation (`'graphql'`, `'pool'`, `'bridge'`).
    - **IGram (`src/igram/`)**: Profile and highlight story viewer integration (`api-wh.igram.world`).
    - **AnonyIG (`src/anonyig/`)**: Signed HTTP/2 worker hub (`api-wh.anonyig.com`) with per-request proxy/provider overrides.
    - **FastDL (`src/fastdl/`)**: Signed HTTP/2 worker hub (`api-wh.fastdl.app`) with per-request proxy/provider overrides.
@@ -38,6 +39,7 @@ Last built: 2026-11-16
 6. **Admin Dashboard & Pool Control (`/admin`)**:
    - Web UI for managing AES-256-GCM encrypted Instagram sessions and HTTP/HTTPS/SOCKS5 proxies.
    - Live proxy latency testing, feed preview, story preview, and session import (supporting raw sessionid, cookie strings, or Chrome cookie export JSON arrays).
+   - Dynamic SVG favicon support (`/favicon.ico`, `/favicon.svg`), direct header navigation to Instagram Viewer (`/instagram-view.html`), and timing-safe admin passcode verification (`crypto.timingSafeEqual`).
 
 7. **Audit & Telemetry**:
    - Real-time Telegram API request/response and feed resolution logging middleware (`src/middleware/telegramRequestLogger.js`, `src/utils/feedResolution.js`) with automatic secret redaction.
@@ -163,6 +165,13 @@ When querying Instagram GraphQL timeline media, a numeric user ID (`id`) is stri
 4. **Strategy 4: Third-Party Story Viewer (`fetchMedia`)**: Uses sessionless profile extraction via storynavigation / ASMN. Highly effective on datacenter IPs where Instagram blocks web profile endpoints.
 5. **Strategy 5: FastDL `userInfo`**: FastDL worker hub profile inspection returning numeric user PK.
 - **Fast-Path Bypass**: Passing `numericUserId` or `userIdNumeric` in query/body skips all external network resolution calls immediately.
+
+### Internal 3-Tier Execution Waterfall (`fetchFromGraphQL`)
+To ensure high resilience, `fetchFromGraphQL` implements an automatic multi-step fallback sequence within the service itself:
+1. **Tier 1 (Web GraphQL)**: Queries doc_id `7950326061742207` with a 5000ms timeout.
+2. **Tier 2 (Pool Private Mobile API)**: If web GraphQL returns non-JSON, HTML, or 0 timeline media edges, it automatically falls back to `getUserFeed(account, userId)` from active session pool accounts (`source: 'pool'`).
+3. **Tier 3 (FeedPilot Android Bridge)**: If pool sessions also yield 0 edges, it cascades to `fetchViaFeedPilotBridge({ username, limit })` (`source: 'bridge'`).
+The response dynamic `source` attribute indicates which tier fulfilled the feed request.
 
 ---
 
