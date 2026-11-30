@@ -1,6 +1,6 @@
 # GetIGFeed Project Context
 
-Last built: 2026-11-29
+Last built: 2026-11-30
 
 ## What This Repo Is
 
@@ -11,6 +11,7 @@ Last built: 2026-11-29
    - Configured via `FEED_SOURCE_MODE` (`bridge_then_pool`, `android_bridge`, `pool`).
    - Normalizes Android bridge responses into standard `web_profile_info` JSON. Device metadata is stripped (`delete mappedBridgeResult.feedpilot_bridge`) from API responses to maintain clean schema parity, with the active account username logged in resolution telemetry.
    - Enforces strict profile verification (`IG_PROFILE_MISMATCH`) ensuring the returned account matches the requested username.
+   - Fallback on empty feed or unavailable devices: If the bridge returns no feed items (0 posts) or if the bridge device is offline/unavailable, `user-feed` immediately falls back to check the pool first.
    - Strict username sanitization (`sanitizeBridgeUsername`): Strips leading `@`, resolves profile URLs to clean handles, rejects post URLs (`/p/...`), reel URLs (`/reel/...`, `/reels/...`), TV URLs (`/tv/...`), story media links, reserved routes, and strings with internal `@` to prevent sending invalid targets to Android automation devices.
 
 2. **Authenticated Instagram Mobile / Private API (`src/services/instagram.service.js`)**:
@@ -21,7 +22,7 @@ Last built: 2026-11-29
 
 3. **Multi-Tier Public Fallback Engine (`src/services/feedFallback.service.js`)**:
    - Automated zero-credential failover when private sessions are unavailable, empty, or hit Instagram anti-bot challenges.
-   - Sequentially queries fallback providers (`FEED_FALLBACK_PROVIDERS`: `graphql`, `igram`, rotating `anonyig`/`fastdl`, and optional `bridge`/`feedpilot`) and transforms responses into standard `web_profile_info` envelopes.
+   - Sequentially queries fallback providers (`FEED_FALLBACK_PROVIDERS`: `graphql`, `fastdl`, `igram`, `anonyig`, and optional `bridge`/`feedpilot`) and transforms responses into standard `web_profile_info` envelopes. FastDL is placed first after pool, and AnonyIG is placed at the very end in sequence.
    - Automatic loop prevention: Supports `excludeProviders` and `failedSource` so failing upstream sources do not redundantly retry themselves.
    - Granular diagnostic aggregation: Collects all attempted provider failures into an error `failures` array.
 
@@ -159,11 +160,11 @@ Client Request
 
 When querying Instagram GraphQL timeline media, a numeric user ID (`id`) is strictly required. `resolveUserId(username)` executes up to 5 progressive strategies:
 
-1. **Strategy 1: Public `web_profile_info` Native HTTPS**: Lightweight native Node fetch (zero session, avoids axios interceptor conflicts).
-2. **Strategy 2: AnonyIG `getUser`**: High-fidelity signed HTTP/2 worker hub query returning numeric `id`.
-3. **Strategy 3: Pool Client `web_profile_info` with Auth**: Authenticated web query using active session pool cookies and claim headers.
+1. **Strategy 1: Pool Client `web_profile_info` / `topsearch`**: Authenticated web query using active session pool cookies and proxies. Checks the pool first to avoid public blocks.
+2. **Strategy 2: FastDL `userInfo`**: FastDL worker hub profile inspection returning numeric user PK (FastDL comes first after pool).
+3. **Strategy 3: Public `web_profile_info` Native HTTPS**: Lightweight native Node fetch (zero session, avoids axios interceptor conflicts).
 4. **Strategy 4: Third-Party Story Viewer (`fetchMedia`)**: Uses sessionless profile extraction via storynavigation / ASMN. Highly effective on datacenter IPs where Instagram blocks web profile endpoints.
-5. **Strategy 5: FastDL `userInfo`**: FastDL worker hub profile inspection returning numeric user PK.
+5. **Strategy 5: AnonyIG `getUser`**: High-fidelity signed HTTP/2 worker hub query returning numeric `id` (placed at last in sequence).
 - **Fast-Path Bypass**: Passing `numericUserId` or `userIdNumeric` in query/body skips all external network resolution calls immediately.
 
 ### Internal 3-Tier Execution Waterfall (`fetchFromGraphQL`)
@@ -326,7 +327,7 @@ To eliminate empty/zero follower counts or collaborator posts masking the profil
 | `FEEDPILOT_BRIDGE_KEY` | String | Empty | Bridge authentication key (`X-Bridge-Key`) |
 | `FEEDPILOT_BRIDGE_TIMEOUT_MS` | Number | `35000` | Timeout for Android device response |
 | `FEEDPILOT_BRIDGE_FALLBACK` | Boolean| `true` | Fallback to pool if Android bridge fails |
-| `FEED_FALLBACK_PROVIDERS` | String | `graphql,igram,anonyig,fastdl` | Comma-separated fallback order (supports `bridge`/`feedpilot`) |
+| `FEED_FALLBACK_PROVIDERS` | String | `graphql,fastdl,igram,anonyig` | Comma-separated fallback order (fastdl first after pool, anonyig at last) |
 | `USER_FEED_IGRAM_FALLBACK` | Boolean| `true` | Enable/disable IGram in user feed fallback pipeline |
 | `USER_FEED_HUB_FALLBACK` | Boolean| `true` | Enable/disable AnonyIG/FastDL worker hubs in fallback |
 | `FEED_INCLUDE_STORIES` | Boolean| `true` | Auto-merge stories/highlights in feed responses |

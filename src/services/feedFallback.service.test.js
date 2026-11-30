@@ -20,19 +20,18 @@ test('normalizeUsername rejects numeric ids because public fallbacks need handle
   assert.equal(normalizeUsername('25025320'), null);
 });
 
-test('providerList defaults to graphql, IGram, anonyig, then fastdl', () => {
-  assert.deepEqual(providerList(), ['graphql', 'igram', 'anonyig', 'fastdl']);
+test('providerList defaults to graphql, fastdl, igram, then anonyig', () => {
+  assert.deepEqual(providerList(), ['graphql', 'fastdl', 'igram', 'anonyig']);
 });
 
-test('orderedProviders keeps IGram before alternating worker fallbacks', () => {
-  assert.deepEqual(orderedProviders(), ['graphql', 'igram', 'anonyig', 'fastdl']);
-  assert.deepEqual(orderedProviders(), ['graphql', 'igram', 'fastdl', 'anonyig']);
+test('orderedProviders defaults to graphql, fastdl, igram, then anonyig without rotation', () => {
+  assert.deepEqual(orderedProviders(), ['graphql', 'fastdl', 'igram', 'anonyig']);
 });
 
 test('orderedProviders preserves an explicitly supplied provider order', () => {
   assert.deepEqual(
-    orderedProviders(['igram', 'fastdl', 'anonyig']),
-    ['igram', 'fastdl', 'anonyig']
+    orderedProviders(['fastdl', 'igram', 'anonyig']),
+    ['fastdl', 'igram', 'anonyig']
   );
 });
 
@@ -48,10 +47,17 @@ test('orderedProviders rotates workers when rotate: true is passed on an array',
 });
 
 test('orderedProviders excludes specified providers when exclude is supplied', () => {
-  const result = orderedProviders(['graphql', 'igram', 'anonyig', 'fastdl'], {
+  const result = orderedProviders(['graphql', 'fastdl', 'igram', 'anonyig'], {
     exclude: ['anonyig'],
   });
-  assert.deepEqual(result, ['graphql', 'igram', 'fastdl']);
+  assert.deepEqual(result, ['graphql', 'fastdl', 'igram']);
+});
+
+test('fastdl comes first after pool and anonyig at last in sequence', () => {
+  const providers = orderedProviders();
+  assert.equal(providers[0], 'graphql'); // pool provider
+  assert.equal(providers[1], 'fastdl');  // fastdl first after pool
+  assert.equal(providers[providers.length - 1], 'anonyig'); // anonyig at last
 });
 
 test('shouldFallbackForPrivateResult only triggers on empty 401-like failures', () => {

@@ -1,6 +1,6 @@
 # GetIGFeed — Complete Workspace & Architecture Context
 
-> Living reference for the entire GetIGFeed repository. Last updated on 2026-11-29.
+> Living reference for the entire GetIGFeed repository. Last updated on 2026-11-30.
 > Companion docs: [Master.md](file:///c:/CoreProjects/GetIGFeed/Master.md) (API Reference), [API.md](file:///c:/CoreProjects/GetIGFeed/API.md) (Detailed API Specification), [Run.md](file:///c:/CoreProjects/GetIGFeed/Run.md) (Operational Guide), [DEPLOY.md](file:///c:/CoreProjects/GetIGFeed/DEPLOY.md) (Render Deployment), [DEPLOY_VPS.md](file:///c:/CoreProjects/GetIGFeed/DEPLOY_VPS.md) (VPS & Docker Deployment), [PROJECT_CONTEXT.md](file:///c:/CoreProjects/GetIGFeed/PROJECT_CONTEXT.md) (Project Context).
 
 ---
@@ -9,12 +9,12 @@
 
 **GetIGFeed** is a high-performance, resilient Node.js / Express API microservice and multi-tiered scraping engine designed to fetch Instagram user feeds, stories, highlights, posts, reels, and media assets. It acts as an intelligent orchestration layer across:
 
-1. **FeedPilot Android Device Bridge**: Direct physical Android device execution for anti-bot bypass with `IG_PROFILE_MISMATCH` account validation and strict handle sanitization (`sanitizeBridgeUsername`).
+1. **FeedPilot Android Device Bridge**: Direct physical Android device execution for anti-bot bypass with `IG_PROFILE_MISMATCH` account validation and strict handle sanitization (`sanitizeBridgeUsername`). If the bridge returns no feed items (0 posts) or device is unavailable in `bridge_then_pool` mode, it falls back to check the pool first.
 2. **Instagram Private Mobile API**: Direct `/api/v1/feed/user/<numericPk>/` mobile endpoint fetching with session cookie jars, official iOS user-agent headers, and mandatory numeric PK resolution (`resolveUsernamePk` / `fbsearch`).
 3. **Polaris GraphQL Hover Card Enrichment**: Resolves complete profile counts (followers/following) while preserving the requested user handle against collaborator post overrides.
-4. **GraphQL Engine with 3-Tier Waterfall**: Direct timeline queries using doc_id `7950326061742207`, 5-strategy numeric ID resolution, fast-path `numericUserId`, and automatic internal fallback (web GraphQL $\rightarrow$ pool private API $\rightarrow$ FeedPilot Android Bridge).
+4. **GraphQL Engine with 3-Tier Waterfall**: Direct timeline queries using doc_id `7950326061742207`, 5-strategy numeric ID resolution (checking pool first, FastDL second, AnonyIG last), fast-path `numericUserId`, and automatic internal fallback (web GraphQL $\rightarrow$ pool private API $\rightarrow$ FeedPilot Android Bridge).
 5. **Automated Session & Proxy Pool**: Round-robin rotation, proxy validation, automated failover, and dual persistence backends (local filesystem or Backblaze B2). Supports Chrome cookie export JSON arrays.
-6. **Multi-Tier Public Fallback Engine**: Automatic failover to public providers (`graphql`, `igram`, `anonyig`, `fastdl`, `bridge`) with loop exclusion (`excludeProviders`) and comprehensive error aggregation (`failures` array in 502 responses).
+6. **Multi-Tier Public Fallback Engine**: Automatic failover to public providers (`graphql`, `fastdl`, `igram`, `anonyig`, `bridge`) where FastDL comes first after pool and AnonyIG at last in sequence, with loop exclusion (`excludeProviders`) and comprehensive error aggregation (`failures` array in 502 responses).
 7. **Third-Party Story Platforms & Signed HTTP/2 Worker Hubs**: IGram, AnonyIG, and FastDL signed worker hub clients with per-request proxy routing.
 8. **Admin Dashboard & Telemetry**: Encrypted credential administration with SVG favicon (`/favicon.svg`), direct viewer shortcut (`/instagram-view.html`), timing-safe auth, and real-time Telegram audit logging.
 
@@ -168,11 +168,11 @@ GetIGFeed/
 
 ### 3.4 GraphQL Engine & 3-Tier Internal Waterfall (`src/graphql/service.js`)
 * **5-Strategy Numeric User ID Resolution**:
-  1. Public `web_profile_info` native HTTPS fetch.
-  2. AnonyIG `getUser` client lookup.
-  3. Pool client authenticated `web_profile_info` query.
+  1. Pool client authenticated `web_profile_info` / `topsearch` query with pool sessions and pool proxies (checks pool first).
+  2. FastDL `userInfo` client query (FastDL comes first after pool).
+  3. Public `web_profile_info` native HTTPS fetch.
   4. Sessionless story viewer profile lookup (`fetchMedia` in `instagramStory.service.js`) via storynavigation / theasmn.
-  5. FastDL `userInfo` client query.
+  5. AnonyIG `getUser` client lookup (at last in sequence).
 * **Fast-Path Bypass**: Accepts `numericUserId` or `userIdNumeric` in query/body to eliminate network resolution calls immediately.
 * **Internal 3-Tier Execution Waterfall (`fetchFromGraphQL`)**:
   1. *Tier 1*: Web GraphQL doc_id `7950326061742207` (5s timeout).
@@ -181,7 +181,7 @@ GetIGFeed/
 
 ### 3.5 Multi-Tier Fallback Engine (`src/services/feedFallback.service.js`)
 * Automatically activates when private sessions return 401, challenges, spam blocks, or when pool sessions are empty.
-* Fallback sequence: `FEED_FALLBACK_PROVIDERS` (default: `graphql`, `igram`, rotating `anonyig`/`fastdl`, and optional `bridge`/`feedpilot`).
+* Fallback sequence: `FEED_FALLBACK_PROVIDERS` (default: `graphql`, `fastdl`, `igram`, `anonyig`, and optional `bridge`/`feedpilot`). FastDL is prioritized first after pool/GraphQL, and AnonyIG is evaluated last in sequence to protect datacenter IPs against Cloudflare captcha challenges.
 * **Loop Prevention**: Supports `excludeProviders` and `failedSource` to prevent a failing upstream source from calling itself.
 * **Failure Telemetry**: When all providers fail, returns HTTP 502 annotated with a complete `failures` array capturing each provider's error and status.
 
@@ -235,7 +235,7 @@ GetIGFeed/
 
 ## 5. Execution & Testing
 
-- `npm.cmd test`: Runs built-in test suite (46/46 tests passing).
+- `npm.cmd test`: Runs built-in test suite (47/47 tests passing).
 - `npm.cmd run test:hover-card -- <handle>`: Runs Polaris hover card profile resolution CLI test.
 - `npm.cmd run dev`: Development server with nodemon reload.
 - `npm start`: Production server bootstrap.

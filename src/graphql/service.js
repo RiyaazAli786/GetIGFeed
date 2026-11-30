@@ -75,44 +75,59 @@ function graphQLWebHeaders(param = {}, csrfToken = '') {
  * Resolve a handle to its numeric Instagram user ID.
  *
  * Strategies tried in order (first win returns):
- *   1. Native HTTPS fetch of web_profile_info — public, no session, no pool
- *      client base-URL conflicts. Works for any public account.
- *   2. anonyig getUser — the anonyig module already resolves this reliably
- *      and returns `data.id`. Used when strategy 1 fails (e.g. rate-limited).
- *   3. Pool client web_profile_info with auth headers — last resort if both
- *      public paths fail.
+ *   1. Pool client web_profile_info / topsearch with auth headers and proxy.
+ *   2. FastDL userInfo lookup (FastDL comes first after pool).
+ *   3. Native HTTPS fetch of web_profile_info — public, no session.
  *   4. Sessionless story viewer profile lookup (storynavigation / asmn).
- *   5. FastDL userInfo lookup.
+ *   5. anonyig getUser — tried at last in sequence.
  */
 async function resolveUserId(username) {
   const clean = String(username || '').trim().replace(/^@/, '');
   if (clean && /^\d+$/.test(clean)) return clean;
 
-  // ── Strategy 1: public web_profile_info via native https ─────────────────
+  // ── Strategy 1: pool client with auth headers and proxy (check pool first) ─
+  try {
+    const account = poolStore.resolveAccount();
+    if (account) {
+      const param = getWebParameter(account);
+      const headers = graphQLWebHeaders(param, param.csrfToken);
+      try {
+        const url =
+          'https://www.instagram.com/api/v1/users/web_profile_info/?' +
+          `username=${encodeURIComponent(clean)}`;
+        const r = await param.client.get(url, { headers });
+        const id = r.data?.data?.user?.id ?? r.data?.data?.user?.pk_id;
+        if (id && String(id).match(/^\d+$/)) return String(id);
+      } catch (_) {}
+
+      try {
+        const searchUrl =
+          `https://www.instagram.com/api/v1/fbsearch/topsearch_flat/?query=${encodeURIComponent(clean)}&context=blended`;
+        const r = await param.client.get(searchUrl, { headers });
+        const users = r.data?.users || r.data?.list || [];
+        for (const item of users) {
+          const u = item?.user || item;
+          if (String(u?.username || '').toLowerCase() === clean.toLowerCase()) {
+            const id = u?.pk || u?.pk_id || u?.id;
+            if (id && String(id).match(/^\d+$/)) return String(id);
+          }
+        }
+      } catch (_) {}
+    }
+  } catch (_) {}
+
+  // ── Strategy 2: FastDL userInfo (FastDL comes first after pool) ───────────
+  try {
+    const fastdlService = require('../fastdl/service');
+    const res = await fastdlService.getClient().userInfo(clean);
+    const id = res?.result?.[0]?.user?.pk || res?.result?.[0]?.user?.id;
+    if (id && String(id).match(/^\d+$/)) return String(id);
+  } catch (_) {}
+
+  // ── Strategy 3: public web_profile_info via native https ─────────────────
   try {
     const user = await fetchWebProfileInfoUser(clean);
     const id = user?.id ?? user?.pk_id;
-    if (id && String(id).match(/^\d+$/)) return String(id);
-  } catch (_) {}
-
-  // ── Strategy 2: anonyig getUser (no session, proven working) ─────────────
-  try {
-    const anonyigService = require('../anonyig/service');
-    const user = await anonyigService.getUser(username);
-    const id = user?.data?.id ?? user?.data?.pk_id ?? user?.id;
-    if (id && String(id).match(/^\d+$/)) return String(id);
-  } catch (_) {}
-
-  // ── Strategy 3: pool client with auth headers ─────────────────────────────
-  try {
-    const account = poolStore.resolveAccount();
-    const param = getWebParameter(account);
-    const headers = graphQLWebHeaders(param, param.csrfToken);
-    const url =
-      'https://www.instagram.com/api/v1/users/web_profile_info/?' +
-      `username=${encodeURIComponent(username)}`;
-    const r = await param.client.get(url, { headers });
-    const id = r.data?.data?.user?.id ?? r.data?.data?.user?.pk_id;
     if (id && String(id).match(/^\d+$/)) return String(id);
   } catch (_) {}
 
@@ -124,11 +139,11 @@ async function resolveUserId(username) {
     if (id && String(id).match(/^\d+$/)) return String(id);
   } catch (_) {}
 
-  // ── Strategy 5: FastDL userInfo ──────────────────────────────────────────
+  // ── Strategy 5: anonyig getUser (at last in sequence) ────────────────────
   try {
-    const fastdlService = require('../fastdl/service');
-    const res = await fastdlService.getClient().userInfo(clean);
-    const id = res?.result?.[0]?.user?.pk || res?.result?.[0]?.user?.id;
+    const anonyigService = require('../anonyig/service');
+    const user = await anonyigService.getUser(clean);
+    const id = user?.data?.id ?? user?.data?.pk_id ?? user?.id;
     if (id && String(id).match(/^\d+$/)) return String(id);
   } catch (_) {}
 
@@ -315,7 +330,7 @@ async function fetchFromGraphQL(username, opts = {}) {
   }
 
   // ── Step 2c: Fall back to FeedPilot Android Bridge if pool returned 0 edges
-  if (!edges.length) {
+  if (!edges.length && !opts.skipBridge) {
     try {
       const { fetchViaFeedPilotBridge } = require('../services/feedPilotBridge.service');
       const { mapFeedPilotBridgeResponse } = require('../utils/mapFeedPilotBridgeResponse');

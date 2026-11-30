@@ -36,9 +36,9 @@ const PROVIDERS = {
   },
   feedpilot: (username, opts) => PROVIDERS.bridge(username, opts),
 };
-// GraphQL can reuse a valid pool session; IGram then provides the first
-// sessionless fallback, followed by the signed worker hubs.
-const DEFAULT_PROVIDERS = ['graphql', 'igram', 'anonyig', 'fastdl'];
+// GraphQL can reuse a valid pool session; FastDL then provides the first
+// sessionless fallback, followed by IGram, and AnonyIG at last in sequence.
+const DEFAULT_PROVIDERS = ['graphql', 'fastdl', 'igram', 'anonyig'];
 const WORKER_PROVIDERS = ['anonyig', 'fastdl'];
 let workerProviderCursor = 0;
 
@@ -75,7 +75,7 @@ function orderedProviders(value = process.env.FEED_FALLBACK_PROVIDERS, { rotate 
     const excludeSet = new Set(exclude.map((e) => String(e).trim().toLowerCase()));
     providers = providers.filter((p) => !excludeSet.has(p));
   }
-  if (Array.isArray(value) && !rotate) return providers;
+  if (!rotate) return providers;
 
   const nonWorkers = providers.filter((provider) => !WORKER_PROVIDERS.includes(provider));
   const workers = WORKER_PROVIDERS.filter((provider) => providers.includes(provider));
@@ -151,7 +151,7 @@ async function getFallbackFeed(userId, opts = {}) {
     ...(opts.excludeProviders || []),
     ...(opts.failedSource ? [opts.failedSource] : []),
   ];
-  for (const provider of orderedProviders(opts.providers, { rotate: !opts.explicitOrder, exclude })) {
+  for (const provider of orderedProviders(opts.providers, { rotate: Boolean(opts.rotate), exclude })) {
     try {
       const attemptOptions = providerOptions(provider, opts);
       const result = await PROVIDERS[provider](username, attemptOptions);

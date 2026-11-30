@@ -28,7 +28,7 @@ const flag = (value, fallback = true) => {
 
 /** Apply per-request IGram/hub switches without bypassing configured provider order. */
 function fallbackProviders({ igramFallback, hubFallback }) {
-  const configured = process.env.FEED_FALLBACK_PROVIDERS || 'graphql,igram,anonyig,fastdl';
+  const configured = process.env.FEED_FALLBACK_PROVIDERS || 'graphql,fastdl,igram,anonyig';
   return configured
     .split(',')
     .map((provider) => provider.trim().toLowerCase())
@@ -224,7 +224,15 @@ async function postUserFeed(req, res, next) {
           bridgeResult.message = `FeedPilot bridge profile mismatch: expected @${expectedUsername} but received @${returnedUsername}.`;
           bridgeResult.code = 'IG_PROFILE_MISMATCH';
         } else {
-          res.setHeader('X-FeedPilot-Bridge', 'HIT');
+          const bridgeEdges = mappedBridgeResult?.data?.user?.edge_owner_to_timeline_media?.edges || [];
+          if (bridgeEdges.length === 0 && feedSourceMode === 'bridge_then_pool') {
+            bridgeResult.ok = false;
+            bridgeResult.used = true;
+            bridgeResult.retryable = true;
+            bridgeResult.message = 'FeedPilot bridge returned no feed items (0 posts). Falling back to pool.';
+            bridgeResult.code = 'IG_EMPTY_FEED';
+          } else {
+            res.setHeader('X-FeedPilot-Bridge', 'HIT');
           const logFile = logFeed({
             userId,
             request: {
@@ -259,6 +267,7 @@ async function postUserFeed(req, res, next) {
           return res.status(200).json(mappedBridgeResult);
         }
       }
+    }
 
       if (bridgeResult.used && (!bridgeResult.retryable || feedSourceMode !== 'bridge_then_pool')) {
         setFeedResolution(res, {
@@ -332,11 +341,12 @@ async function postUserFeed(req, res, next) {
           first: Number(src.count || src.limit || 12),
           after: feedMaxId,
           account,
-          useProxy: initialHadProxy,
+          useProxy: proxy ? true : undefined,
           includeStories: resolvedIncludeStories,
           includeHighlightDetails,
           highlightDetailLimit,
           numericUserId: src.numericUserId || src.userIdNumeric,
+          skipBridge: Boolean(bridgeResult?.used),
         });
       } catch (err) {
         primaryGqlError = err;
