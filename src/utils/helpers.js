@@ -48,4 +48,25 @@ async function mapWithConcurrency(items, limit, fn) {
   return results;
 }
 
-module.exports = { sleep, buildMobileAuthorization, mapWithConcurrency };
+/**
+ * True when a web_profile_info-shaped response resolved a private Instagram
+ * account's profile (carrying follower/following counts), even with 0 posts.
+ *
+ * @param {object} result
+ * @returns {boolean}
+ */
+function isPrivateProfileResult(result) {
+  const user = result?.data?.user;
+  if (!user || user.is_private !== true) return false;
+
+  const hasFollowerCount =
+    typeof user.edge_followed_by?.count === 'number' ||
+    typeof user.follower_count === 'number';
+  const hasFollowingCount =
+    typeof user.edge_follow?.count === 'number' ||
+    typeof user.following_count === 'number';
+
+  return hasFollowerCount || hasFollowingCount;
+}
+
+module.exports = { sleep, buildMobileAuthorization, mapWithConcurrency, isPrivateProfileResult };

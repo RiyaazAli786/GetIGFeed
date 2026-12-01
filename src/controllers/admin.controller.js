@@ -10,6 +10,7 @@ const { flag, detailsById } = require('../services/feedStoryMerge');
 const { checkProxy } = require('../services/proxyCheck');
 const { logFeed } = require('../store/feedLog');
 const { setFeedResolution } = require('../utils/feedResolution');
+const { isPrivateProfileResult } = require('../utils/helpers');
 
 /**
  * Admin dashboard endpoints: a passcode gate plus full CRUD over the encrypted
@@ -227,7 +228,7 @@ async function fetchUserFeed(req, res, next) {
 
     return res.json({
       success: true,
-      ok: edges.length > 0,
+      ok: edges.length > 0 || isPrivateProfileResult(result),
       userId,
       username: user.username || null,
       count: edges.length,

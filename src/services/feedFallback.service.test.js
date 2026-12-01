@@ -4,12 +4,15 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 
 const {
+  getFallbackFeed,
   normalizeUsername,
   orderedProviders,
   providerList,
   shouldFallbackForError,
   shouldFallbackForPrivateResult,
 } = require('./feedFallback.service');
+const { isPrivateProfileResult } = require('../utils/helpers');
+const fastdl = require('../fastdl/service');
 
 test('normalizeUsername accepts handles and Instagram profile URLs', () => {
   assert.equal(normalizeUsername('@instagram'), 'instagram');
@@ -104,4 +107,100 @@ test('shouldFallbackForError recognizes thrown 401 failures', () => {
   assert.equal(shouldFallbackForError(Object.assign(new Error('Unauthorized'), { status: 401 })), true);
   assert.equal(shouldFallbackForError(new Error('Request failed with status 401')), true);
   assert.equal(shouldFallbackForError(new Error('Request failed with status 500')), false);
+});
+
+test('isPrivateProfileResult accepts private profiles with follower/following counts and 0 posts', () => {
+  assert.equal(
+    isPrivateProfileResult({
+      data: {
+        user: {
+          username: '_ghaint_ramgarhia_',
+          is_private: true,
+          edge_followed_by: { count: 420 },
+          edge_follow: { count: 180 },
+          edge_owner_to_timeline_media: { count: 12, edges: [] },
+        },
+      },
+    }),
+    true
+  );
+
+  assert.equal(
+    isPrivateProfileResult({
+      data: {
+        user: {
+          username: 'public_empty',
+          is_private: false,
+          edge_followed_by: { count: 10 },
+          edge_follow: { count: 5 },
+          edge_owner_to_timeline_media: { count: 0, edges: [] },
+        },
+      },
+    }),
+    false
+  );
+
+  assert.equal(
+    isPrivateProfileResult({
+      data: {
+        user: {
+          username: '_ghaint_ramgarhia_',
+          is_private: true,
+          edge_owner_to_timeline_media: { count: 0, edges: [] },
+        },
+      },
+    }),
+    false
+  );
+});
+
+test('shouldFallbackForPrivateResult does not trigger fallback on resolved private profile', () => {
+  assert.equal(
+    shouldFallbackForPrivateResult({
+      status: 'ok',
+      error: 'Request failed with status 401',
+      data: {
+        user: {
+          username: '_ghaint_ramgarhia_',
+          is_private: true,
+          edge_followed_by: { count: 420 },
+          edge_follow: { count: 180 },
+          edge_owner_to_timeline_media: { edges: [] },
+        },
+      },
+    }),
+    false
+  );
+});
+
+test('getFallbackFeed returns resolved private profile with counts instead of marking it failed', async () => {
+  const originalGetConvertedFeed = fastdl.getConvertedFeed;
+  try {
+    fastdl.getConvertedFeed = async () => ({
+      status: 'ok',
+      source: 'fastdl',
+      data: {
+        user: {
+          id: '123456',
+          username: '_ghaint_ramgarhia_',
+          is_private: true,
+          edge_followed_by: { count: 420 },
+          edge_follow: { count: 180 },
+          edge_owner_to_timeline_media: { count: 15, edges: [] },
+        },
+      },
+    });
+
+    const result = await getFallbackFeed('_ghaint_ramgarhia_', {
+      providers: ['fastdl'],
+      proxy: null,
+    });
+    assert.equal(result.data.user.is_private, true);
+    assert.equal(result.data.user.edge_followed_by.count, 420);
+    assert.equal(result.data.user.edge_follow.count, 180);
+    assert.equal(result.fallback.used, true);
+    assert.equal(result.fallback.provider, 'fastdl');
+  } finally {
+    fastdl.getConvertedFeed = originalGetConvertedFeed;
+  }
 });

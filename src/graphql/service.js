@@ -17,6 +17,7 @@ const { getCsrfToken } = require('../services/authToken.service');
 const poolStore = require('../store/poolStore');
 const { X_IG_APP_ID, X_ASBD_ID } = require('../config/constants');
 const { pickCount } = require('../utils/mapFeedToWebProfile');
+const { isPrivateProfileResult } = require('../utils/helpers');
 
 /** doc_id for the timeline media GraphQL query (confirmed working 2026-08). */
 const GRAPHQL_DOC_ID = '7950326061742207';
@@ -322,6 +323,9 @@ async function fetchFromGraphQL(username, opts = {}) {
         if (feedEdges.length) {
           edges = feedEdges;
           timeline = feedTimeline;
+          gqlUser = feedUser;
+          source = 'pool';
+        } else if (isPrivateProfileResult(feedRes)) {
           gqlUser = feedUser;
           source = 'pool';
         }

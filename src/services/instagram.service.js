@@ -101,8 +101,12 @@ async function getUserFeed(dominatorAccount, userId, opts = {}) {
     const response = await param.client.get(endpoint, { headers });
     const data = response.data || {};
 
+    const isPrivateNotAuthorized =
+      response.status === 400 &&
+      /not authorized to view user/i.test(String(data.message || ''));
+
     // EnsureSuccessStatusCode equivalent.
-    if (response.status < 200 || response.status >= 300) {
+    if ((response.status < 200 || response.status >= 300) && !isPrivateNotAuthorized) {
       const err = new Error(`Request failed with status ${response.status}`);
       err.status = response.status;
       err.instagram = {
@@ -137,8 +141,9 @@ async function getUserFeed(dominatorAccount, userId, opts = {}) {
       if (fetchedDetails) profile = mergeProfiles(profile, fetchedDetails);
     }
 
-    // Empty response with a non-2xx or an IG error message → note why.
-    if (!posts.length) {
+    // Empty response with a non-2xx or an IG error message → note why, unless
+    // we resolved a private profile with its counts.
+    if (!posts.length && !(profile?.is_private && hasProfileCounts(profile))) {
       if (response.status < 200 || response.status >= 300) {
         errorMessage = `Instagram returned HTTP ${response.status}` +
           (data.message ? ` (${data.message})` : '');

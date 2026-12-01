@@ -7,6 +7,7 @@ const graphql = require('../graphql/service');
 const poolStore = require('../store/poolStore');
 const { fetchViaFeedPilotBridge } = require('./feedPilotBridge.service');
 const { mapFeedPilotBridgeResponse } = require('../utils/mapFeedPilotBridgeResponse');
+const { isPrivateProfileResult } = require('../utils/helpers');
 
 const PROVIDERS = {
   graphql: (username, opts) => graphql.fetchFromGraphQL(username, {
@@ -96,7 +97,7 @@ function edgesOf(result) {
 }
 
 function hasFeedItems(result) {
-  return edgesOf(result).length > 0;
+  return edgesOf(result).length > 0 || isPrivateProfileResult(result);
 }
 
 function workerFallbackProxy(opts = {}) {
@@ -126,7 +127,7 @@ function providerOptions(provider, opts = {}) {
 }
 
 function shouldFallbackForPrivateResult(result) {
-  if (!result || edgesOf(result).length > 0) return false;
+  if (!result || edgesOf(result).length > 0 || isPrivateProfileResult(result)) return false;
   const message = String(result.error || result.errors?.feed || '').toLowerCase();
   return /\b401\b|unauthori[sz]ed|login required|challenge|required|flagged .*spam/.test(message);
 }

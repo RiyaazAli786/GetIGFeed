@@ -18,6 +18,7 @@ const {
   sanitizeBridgeUsername,
 } = require('../services/feedPilotBridge.service');
 const { mapFeedPilotBridgeResponse } = require('../utils/mapFeedPilotBridgeResponse');
+const { isPrivateProfileResult } = require('../utils/helpers');
 
 
 const flag = (value, fallback = true) => {
@@ -225,7 +226,7 @@ async function postUserFeed(req, res, next) {
           bridgeResult.code = 'IG_PROFILE_MISMATCH';
         } else {
           const bridgeEdges = mappedBridgeResult?.data?.user?.edge_owner_to_timeline_media?.edges || [];
-          if (bridgeEdges.length === 0 && feedSourceMode === 'bridge_then_pool') {
+          if (bridgeEdges.length === 0 && !isPrivateProfileResult(mappedBridgeResult) && feedSourceMode === 'bridge_then_pool') {
             bridgeResult.ok = false;
             bridgeResult.used = true;
             bridgeResult.retryable = true;
@@ -354,7 +355,7 @@ async function postUserFeed(req, res, next) {
     }
 
     const gqlEdges = result?.data?.user?.edge_owner_to_timeline_media?.edges || [];
-    const gqlSucceeded = gqlEdges.length > 0;
+    const gqlSucceeded = gqlEdges.length > 0 || isPrivateProfileResult(result);
 
     // Step 2: If GraphQL didn't succeed, try Private API
     let privateFeedError = null;
@@ -369,7 +370,8 @@ async function postUserFeed(req, res, next) {
     }
 
     const privateEdges = result?.data?.user?.edge_owner_to_timeline_media?.edges || [];
-    const hasPostsAfterPrimary = gqlSucceeded || privateEdges.length > 0;
+    const hasPostsAfterPrimary =
+      gqlSucceeded || privateEdges.length > 0 || isPrivateProfileResult(result);
 
     const needsFallback =
       !gqlSucceeded &&
@@ -403,7 +405,7 @@ async function postUserFeed(req, res, next) {
     }
 
     const currentEdges = result?.data?.user?.edge_owner_to_timeline_media?.edges || [];
-    const hasCurrentPosts = currentEdges.length > 0;
+    const hasCurrentPosts = currentEdges.length > 0 || isPrivateProfileResult(result);
 
     const stillNeedsFallback =
       !gqlSucceeded &&
@@ -489,9 +491,10 @@ async function postUserFeed(req, res, next) {
       });
     }
 
-    // Success = at least one post in the web_profile_info edges.
+    // Success = at least one post in the web_profile_info edges, or a resolved
+    // private account profile with follower/following counts.
     const edges = result?.data?.user?.edge_owner_to_timeline_media?.edges || [];
-    const ok = edges.length > 0;
+    const ok = edges.length > 0 || isPrivateProfileResult(result);
 
 
     // Log every call to its own JSON file (no secrets — only whether they
