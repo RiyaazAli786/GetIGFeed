@@ -513,17 +513,20 @@ async function clearProxies() {
 // Pickers + account hydration (decrypt on use)
 // ---------------------------------------------------------------------------
 
-/** Round-robin pick a decrypted session secret, or null if the pool is empty. */
+/** Round-robin pick a decrypted session secret, or null if none can be decrypted. */
 function nextSession() {
   const { sessions } = read();
   if (!sessions.length) return null;
-  const entry = sessions[sessionCursor % sessions.length];
-  sessionCursor = (sessionCursor + 1) % sessions.length;
-  try {
-    return { id: entry.id, dsUserId: entry.dsUserId, ...decryptJson(entry.enc) };
-  } catch {
-    return null;
+  for (let i = 0; i < sessions.length; i += 1) {
+    const entry = sessions[sessionCursor % sessions.length];
+    sessionCursor = (sessionCursor + 1) % sessions.length;
+    try {
+      return { id: entry.id, dsUserId: entry.dsUserId, ...decryptJson(entry.enc) };
+    } catch {
+      // Skip sessions that fail decryption and try the next entry.
+    }
   }
+  return null;
 }
 
 /**
@@ -659,7 +662,7 @@ function resolveAccount(dominatorAccount) {
     if (session) account.cookies = cookiesFromSession(session);
   }
 
-  if (!hasProxy) {
+  if (!hasProxy && !account.skipPoolProxy) {
     const proxy = nextProxy();
     if (proxy) {
       account.accountBaseModel = {
@@ -671,6 +674,23 @@ function resolveAccount(dominatorAccount) {
 
   const resolvedCookies = Array.isArray(account.cookies) && account.cookies.length > 0;
   return resolvedCookies || dominatorAccount ? account : null;
+}
+
+/**
+ * Build a dominatorAccount from a decrypted pool session and optional proxy.
+ * Pass `skipPoolProxy: true` to prevent resolveAccount() from attaching a pool proxy.
+ */
+function accountFromSession(session, proxySecret = null, { skipPoolProxy = false } = {}) {
+  if (!session) return null;
+  const cookies = cookiesFromSession(session);
+  if (!cookies.length) return null;
+  const account = { cookies };
+  if (proxySecret?.host && proxySecret?.port) {
+    account.accountBaseModel = { accountProxy: accountProxyFromProxy(proxySecret) };
+  } else if (skipPoolProxy) {
+    account.skipPoolProxy = true;
+  }
+  return account;
 }
 
 module.exports = {
@@ -694,6 +714,7 @@ module.exports = {
   nextSession,
   nextProxy,
   buildAccount,
+  accountFromSession,
   resolveAccount,
   // for tests
   parseSessionInput,

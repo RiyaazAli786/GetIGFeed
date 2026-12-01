@@ -57,6 +57,125 @@ function accountWithProxy(account, proxySecret) {
   };
 }
 
+function hasResolvedFeed(result) {
+  const edges = result?.data?.user?.edge_owner_to_timeline_media?.edges || [];
+  return edges.length > 0 || isPrivateProfileResult(result);
+}
+
+/**
+ * Collect up to `maxCount` distinct decrypted sessions from the pool.
+ * Returns `[]` if the pool has no decryptable sessions.
+ */
+function samplePoolSessions(maxCount = 5) {
+  const total = poolStore.listSessions().length;
+  const limit = Math.min(total, maxCount);
+  const seen = new Set();
+  const sessions = [];
+  for (let i = 0; i < limit; i += 1) {
+    const session = poolStore.nextSession();
+    if (!session) break;
+    if (session.id && seen.has(session.id)) continue;
+    if (session.id) seen.add(session.id);
+    sessions.push(session);
+  }
+  return sessions;
+}
+
+/**
+ * Retry a feed lookup across active pool sessions (with a validated pool proxy
+ * when available, or directly without a pool proxy so dead proxies don't block
+ * active sessions).
+ */
+async function tryPoolSessionRetries({
+  userId,
+  feedOptions,
+  account,
+  initialHadProxy,
+  retryReason,
+  firstCount,
+  numericUserId,
+  skipBridge,
+  tryGraphQL = false,
+}) {
+  const validProxy = await nextValidPoolProxy();
+  const buildProxyMeta = (replaced) => ({
+    used: true,
+    reason: retryReason,
+    proxy: validProxy
+      ? {
+          source: 'pool',
+          valid: true,
+          exitIp: validProxy.check.ip,
+          ms: validProxy.check.ms,
+          replacedExistingProxy: replaced,
+        }
+      : { source: 'direct', valid: false, replacedExistingProxy: replaced },
+  });
+
+  if (account) {
+    if (!validProxy) return null;
+    try {
+      const proxyAccount = accountWithProxy(account, validProxy.proxy);
+      const res = await getUserFeed(proxyAccount, userId, feedOptions);
+      if (res && typeof res === 'object') {
+        res.private_retry = buildProxyMeta(initialHadProxy);
+      }
+      return res;
+    } catch {
+      return null;
+    }
+  }
+
+  const sessions = samplePoolSessions(5);
+  for (const session of sessions) {
+    const candidates = validProxy
+      ? [
+          poolStore.accountFromSession(session, validProxy.proxy),
+          poolStore.accountFromSession(session, null, { skipPoolProxy: true }),
+        ]
+      : [poolStore.accountFromSession(session, null, { skipPoolProxy: true })];
+
+    for (const candidateAccount of candidates) {
+      if (!candidateAccount) continue;
+      if (tryGraphQL) {
+        try {
+          const gqlRes = await fetchFromGraphQL(userId, {
+            first: firstCount,
+            after: feedOptions.maxId,
+            account: candidateAccount,
+            useProxy: Boolean(candidateAccount.accountBaseModel?.accountProxy),
+            includeStories: feedOptions.includeStories,
+            includeHighlightDetails: feedOptions.includeHighlightDetails,
+            highlightDetailLimit: feedOptions.highlightDetailLimit,
+            numericUserId,
+            skipBridge,
+          });
+          if (hasResolvedFeed(gqlRes) && !shouldFallbackForPrivateResult(gqlRes)) {
+            gqlRes.private_retry = buildProxyMeta(initialHadProxy);
+            return gqlRes;
+          }
+        } catch {
+          // Try Private API with this session next.
+        }
+      }
+
+      try {
+        const res = await getUserFeed(candidateAccount, userId, feedOptions);
+        if (hasResolvedFeed(res) && !shouldFallbackForPrivateResult(res)) {
+          if (res && typeof res === 'object') {
+            res.private_retry = buildProxyMeta(initialHadProxy);
+          }
+          return res;
+        }
+      } catch {
+        // Continue to next candidate/session.
+      }
+    }
+  }
+
+  return null;
+}
+
 async function nextValidPoolProxy() {
   const count = poolStore.listProxies().length;
   const checked = new Set();
@@ -381,25 +500,21 @@ async function postUserFeed(req, res, next) {
         shouldFallbackForPrivateResult(result));
 
     if (needsFallback && !feedMaxId && !noAuthAvailable) {
-      const validProxy = await nextValidPoolProxy();
-      if (validProxy) {
-        const retryReason =
-          privateFeedError?.message || result?.error || 'Private feed failed before proxy retry.';
-        const proxyAccount = accountWithProxy(account, validProxy.proxy);
-        result = await getUserFeed(proxyAccount, userId, feedOptions);
-        if (result && typeof result === 'object') {
-          result.private_retry = {
-            used: true,
-            reason: retryReason,
-            proxy: {
-              source: 'pool',
-              valid: true,
-              exitIp: validProxy.check.ip,
-              ms: validProxy.check.ms,
-              replacedExistingProxy: initialHadProxy,
-            },
-          };
-        }
+      const retryReason =
+        privateFeedError?.message || result?.error || 'Private feed failed before pool retry.';
+      const retriedResult = await tryPoolSessionRetries({
+        userId,
+        feedOptions,
+        account,
+        initialHadProxy,
+        retryReason,
+        firstCount: Number(src.count || src.limit || 12),
+        numericUserId: src.numericUserId || src.userIdNumeric,
+        skipBridge: Boolean(bridgeResult?.used),
+        tryGraphQL: primarySource === 'graphql',
+      });
+      if (retriedResult) {
+        result = retriedResult;
         privateFeedError = null;
       }
     }
