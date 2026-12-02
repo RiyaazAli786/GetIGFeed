@@ -3,6 +3,7 @@
 const express = require('express');
 const { postUserFeed } = require('../controllers/userFeed.controller');
 const exceptionUsers = require('../store/exceptionUserStore');
+const { getStats } = require('../store/requestStatsStore');
 
 const router = express.Router();
 
@@ -43,6 +44,11 @@ router.delete('/exception-users/:username', async (req, res, next) => {
   } catch (err) { next(err); }
 });
 router.post('/exception-users', addExceptionUser);
+
+router.get('/feed-stats', (req, res) => {
+  res.setHeader('Cache-Control', 'no-store');
+  res.json({ success: true, ...getStats() });
+});
 
 // Fetch a user feed. Same handler for POST (JSON body) and GET (query string /
 // :userId path param).

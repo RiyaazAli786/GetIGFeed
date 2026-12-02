@@ -11,6 +11,7 @@ const { checkProxy } = require('../services/proxyCheck');
 const poolStore = require('../store/poolStore');
 const exceptionUsers = require('../store/exceptionUserStore');
 const { logFeed, logFeedAsync } = require('../store/feedLog');
+const { recordRequest } = require('../store/requestStatsStore');
 const { setFeedResolution } = require('../utils/feedResolution');
 const {
   bridgeMode,
@@ -384,11 +385,15 @@ async function postUserFeed(req, res, next) {
           if (mappedBridgeResult?.feedpilot_bridge) {
             delete mappedBridgeResult.feedpilot_bridge;
           }
+          recordRequest({ source: 'bridge', success: true });
           return res.status(200).json(mappedBridgeResult);
         }
       }
     }
 
+      if (bridgeResult.used) {
+        recordRequest({ source: 'bridge', success: false });
+      }
       if (bridgeResult.used && (!bridgeResult.retryable || feedSourceMode !== 'bridge_then_pool')) {
         setFeedResolution(res, {
           resolvedFrom: 'FeedPilot Bridge (Failed)',
@@ -695,8 +700,10 @@ async function postUserFeed(req, res, next) {
     }
 
     // 200 when we got posts, 502 when the upstream fetch yielded nothing.
+    recordRequest({ source: 'pool', success: Boolean(ok) });
     return res.status(ok ? 200 : 502).json(result);
   } catch (err) {
+    recordRequest({ source: 'pool', success: false });
     setFeedResolution(res, {
       resolvedFrom: 'Failed (Error)',
       error: err.message,
