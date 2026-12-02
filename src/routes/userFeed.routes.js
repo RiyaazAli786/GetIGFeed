@@ -47,7 +47,14 @@ router.post('/exception-users', addExceptionUser);
 
 router.get('/feed-stats', (req, res) => {
   res.setHeader('Cache-Control', 'no-store');
-  res.json({ success: true, ...getStats() });
+  res.json({
+    success: true,
+    ...getStats({
+      range: req.query.range,
+      from: req.query.from,
+      to: req.query.to,
+    }),
+  });
 });
 
 // Fetch a user feed. Same handler for POST (JSON body) and GET (query string /

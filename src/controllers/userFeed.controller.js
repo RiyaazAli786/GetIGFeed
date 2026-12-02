@@ -11,7 +11,7 @@ const { checkProxy } = require('../services/proxyCheck');
 const poolStore = require('../store/poolStore');
 const exceptionUsers = require('../store/exceptionUserStore');
 const { logFeed, logFeedAsync } = require('../store/feedLog');
-const { recordRequest } = require('../store/requestStatsStore');
+const { recordRequest, recordProviderOutcome } = require('../store/requestStatsStore');
 const { setFeedResolution } = require('../utils/feedResolution');
 const {
   bridgeMode,
@@ -385,14 +385,14 @@ async function postUserFeed(req, res, next) {
           if (mappedBridgeResult?.feedpilot_bridge) {
             delete mappedBridgeResult.feedpilot_bridge;
           }
-          recordRequest({ source: 'bridge', success: true });
+          recordRequest({ source: 'bridge', provider: 'bridge', success: true });
           return res.status(200).json(mappedBridgeResult);
         }
       }
     }
 
       if (bridgeResult.used) {
-        recordRequest({ source: 'bridge', success: false });
+        recordRequest({ source: 'bridge', provider: 'bridge', success: false });
       }
       if (bridgeResult.used && (!bridgeResult.retryable || feedSourceMode !== 'bridge_then_pool')) {
         setFeedResolution(res, {
@@ -700,10 +700,30 @@ async function postUserFeed(req, res, next) {
     }
 
     // 200 when we got posts, 502 when the upstream fetch yielded nothing.
-    recordRequest({ source: 'pool', success: Boolean(ok) });
+    const poolSuccess = Boolean(ok);
+    recordRequest({ source: 'pool', success: poolSuccess });
+    if (result?.fallback?.used) {
+      if (Array.isArray(result.fallback.failures)) {
+        for (const failure of result.fallback.failures) {
+          recordProviderOutcome({ provider: failure.provider, success: false });
+        }
+      }
+      if (result.fallback.provider) {
+        recordProviderOutcome({ provider: result.fallback.provider, success: poolSuccess });
+      }
+    } else if (result?.source === 'graphql') {
+      recordProviderOutcome({ provider: 'graphql', success: poolSuccess });
+    } else {
+      recordProviderOutcome({ provider: 'private_api', success: poolSuccess });
+    }
     return res.status(ok ? 200 : 502).json(result);
   } catch (err) {
     recordRequest({ source: 'pool', success: false });
+    if (Array.isArray(err?.failures)) {
+      for (const failure of err.failures) {
+        recordProviderOutcome({ provider: failure.provider, success: false });
+      }
+    }
     setFeedResolution(res, {
       resolvedFrom: 'Failed (Error)',
       error: err.message,
